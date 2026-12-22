@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "terza-miner"
-version = "0.1.0"
+version = "0.2.0"
 description = "Terza miner admission and quote CLI"
 readme = "README.md"
 requires-python = ">=3.10"
+license = { file = "LICENSE" }
 dependencies = ["bittensor==11.3.0"]
 
 [project.scripts]

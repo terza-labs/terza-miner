@@ -28,6 +28,7 @@ A closed, versioned list. A model declares the subset it supports (section 3).
 | `text_to_image` | — | `reference_image` | image |
 | `image_edit` | `source_image` ×1+ | `mask` ×1 | image |
 | `text_to_music` | `prompt` and/or `params.lyrics` | — | audio |
+| `music_cover` | `source_audio` ×1 | `prompt`, `params.lyrics`, `params.style` | audio |
 | `sound_effect` | `prompt` | `source_video` ×1 | audio |
 
 Adding an operation is a protocol version change, never a per-vendor special case.
@@ -127,7 +128,7 @@ quote; changing it requires re-review.
 | --- | --- | --- |
 | `task` | completed task | one per succeeded task |
 | `output` | delivered output file | conforming outputs |
-| `second` | second of output media | measured duration, rounded up to 0.1 s, capped at requested duration × 1.05 |
+| `second` | second of output media | measured duration, rounded up to 0.1 s, capped at the requested duration |
 
 The first `rates` entry whose `operation` and every `when` value match the request
 applies (most specific first). A request no rate matches is rejected before charging.
@@ -196,9 +197,21 @@ in the miner's private config. No vendor names are compiled in.
 - Paths: a small JSONPath subset (`$.a.b`, `[n]`, `[*]`).
 - Output URLs are fetched by the miner (public HTTPS only, size-capped) and served to
   the gateway from the miner; they are never forwarded.
-- Upstreams that need inputs as URLs, multi-step uploads or follow-up actions on an
-  earlier result are out of scope for v1 recipes; such miners implement section 4
-  directly. Example recipes are documentation, not code.
+- Upstreams that need inputs as URLs: declare `"input_urls": true` on the operation. The
+  gateway then also sends each input as `inputs[].url`, an unguessable HTTPS link that
+  expires 10 minutes after `max_wait_seconds`. Templates read it as
+  `{{inputs.<role>.url}}` (`all_url` for several).
+- Multi-step upstreams: `prepare` lists up to 4 steps run before `submit`. Each step has
+  its own `submit`, optional `task_id`/`poll`/`status`, and `save` (name → JSONPath in the
+  step's final response; every path must match). Saved names are template variables for
+  later steps and the main call.
+- Fallbacks: `{{a ?? b}}` takes the first present value. A quoted alternative is a
+  literal: `{{prompt ?? 'Animate this image'}}`.
+- Paths may index lists: `{{inputs.reference_image.all_url.1}}`. An object inside a body
+  list is kept only when every field it references is present, so a recipe can list
+  optional items and send only the ones the buyer provided.
+- Follow-up actions on an earlier result (upscale, extend) are out of scope for recipes;
+  such miners implement section 4 directly.
 
 ## Limits of the bundled miner
 

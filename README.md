@@ -17,7 +17,7 @@ hotkey, never the coldkey.
 
 ## Requirements
 
-- Linux x86_64, Python 3.10+
+- Linux x86_64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13), Python 3.10+
 - A hotkey registered on the Terza subnet under your own coldkey (use `btcli`)
 - A Terza account and a single-use miner invitation code from the Terza team
 - A public HTTPS endpoint that proxies to the miner service (SSE and WebSocket enabled)
@@ -160,6 +160,63 @@ terza-miner models remove --model model-id
 optional private model mapping. These commands change local drafts only: restart the
 miner, then run `terza-miner apply` to submit every model for review. Keep at least
 one model; use `pause` or `exit` to stop the whole miner.
+
+## One model at several prices (groups)
+
+You can quote the same model more than once, one quote per group. Each group has its
+own price and its own upstream key, for example one supplier key per price group.
+Add `"group"` and `"tier"` to the quote file:
+
+```json
+{"model_id": "gpt-6.1-sol", "group": "economy-1", "tier": "economy", "...": "..."}
+```
+
+- `group`: 1-64 letters, digits, `-`, `_` or `.`. It is private: it reaches your miner
+  only inside signed gateway requests, and buyers never see it.
+- `tier`: `economy`, `standard` (default) or `priority`. Buyers see the tier and price,
+  and can route by tier with the `X-Terza-Tier` header.
+
+`models add` stores the group with that quote's upstream key in `miner.json`. Use
+`--group` with `models remove` and `quote update` to pick one group's quote.
+
+## Upstream formats (optional)
+
+By default the miner calls OpenAI-compatible endpoints on your upstream. Set these fields
+on a model entry in `miner.json` when your upstream differs:
+
+- `"image_api": "chat"`: the upstream returns generated images inside a chat completion.
+  The miner still serves the image generation and edit endpoints to buyers.
+- `"no_streaming": true`: the upstream cannot stream this model. The miner refuses
+  streaming requests instead of forwarding them.
+- `"video_api"`: the format of the upstream's video tasks: `ark` (default), `xai`, `kling`
+  or `openai`. `"video_task_path"` overrides the default path.
+- `"media_recipes"`: maps any other asynchronous video, image or music API; see
+  [Media models](docs/media.md).
+
+Restart the miner after changing `miner.json`.
+
+## Uptime reporting (optional)
+
+If your upstream publishes a status feed, add its HTTPS URL to `miner.json`:
+
+```json
+{"bind": "127.0.0.1:19190", "upstream_status_url": "https://status.example/api/uptime/status", "models": ["..."]}
+```
+
+The miner reads the feed every five minutes and reports each quote's 24-hour uptime and
+current status (up, down, checking or maintenance) to the gateway in its health check.
+Buyers see the uptime next to each quote on the pricing page. The URL stays on your
+server; only the numbers are sent.
+
+The feed must be JSON of the form
+`{"data": [{"monitors": [{"name": "<upstream model>", "uptime": 0.998, "status": 1, "tags": [{"name": "<group>"}]}]}]}`
+with `status` 0 down, 1 up, 2 checking, 3 maintenance. A monitor matches a quote when its
+name is the quote's `upstream_model` and one of its tags is the quote's `group`
+(case-insensitive; an `Az-` prefix also matches `azure-`). Quotes without a match
+report nothing. Restart the miner after adding the setting.
+
+Separately, the gateway measures every quote's success rate on real requests and
+publishes it whatever the miner reports.
 
 ## Pricing details and media models
 

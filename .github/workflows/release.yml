@@ -1,0 +1,35 @@
+name: Release
+
+# Publishes the prebuilt miner service. The binary is uploaded to the temporary branch
+# release-assets/<tag>; it must match the SHA256SUMS committed at the tag.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: release-assets/${{ github.ref_name }}
+          path: assets
+      - name: Verify the binary and the version
+        run: |
+          cp SHA256SUMS assets/SHA256SUMS
+          (cd assets && sha256sum -c SHA256SUMS)
+          (cd assets && grep -qxF "$(sha256sum terza-miner-node-linux-x86_64)" SHA256SUMS)
+          grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" pyproject.toml
+          awk -v v="## ${GITHUB_REF_NAME#v} " 'index($0,v)==1{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Terza miner ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md assets/terza-miner-node-linux-x86_64 assets/SHA256SUMS LICENSE

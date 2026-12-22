@@ -129,6 +129,24 @@ def price(value):
         raise Error('Text-model prices must be >0 and <=1000 USD/M tokens, up to 8 decimals.') from None
 
 
+GROUP = re.compile(r'[A-Za-z0-9._\-]{1,64}')
+TIERS = ('economy','standard','priority')
+QUOTE_FIELDS = {'model_id','display_name','family','input_price_per_m','output_price_per_m',
+                'max_input_tokens','max_output_tokens','quote_valid_until','capabilities','group','tier'}
+
+
+def ident(model):
+    """A quote is identified by its model and optional group; one model may be quoted once per group."""
+    return (model['model_id'], model.get('group'))
+
+
+def check_group_tier(model):
+    if 'group' in model and not (isinstance(model['group'],str) and GROUP.fullmatch(model['group'])):
+        raise Error("Group names use 1-64 letters, digits, '-', '_' or '.'.")
+    if 'tier' in model and model['tier'] not in TIERS:
+        raise Error('Tier must be economy, standard or priority.')
+
+
 def initialize(args, directory):
     api = origin(args.api, loopback=True)
     endpoint = origin(args.endpoint)
@@ -228,14 +246,16 @@ def submit(api, existing=None):
     # Strict allowlist keeps upstream mappings and supplier keys out of admission requests.
     if set(submission) != {'endpoint','models'}:
         raise Error('submission.json must contain only endpoint and models.')
-    allowed = {'model_id','display_name','family','input_price_per_m','output_price_per_m',
-               'max_input_tokens','max_output_tokens','quote_valid_until','capabilities'}
-    if not submission['models'] or any(set(m)-allowed for m in submission['models']):
+    if not submission['models'] or any(set(m)-QUOTE_FIELDS for m in submission['models']):
         raise Error('Unexpected submission fields; supplier credentials must stay local.')
-    local = {m['model_id']:m for m in miner['models']}
     for model in submission['models']:
-        if model['model_id'] not in local or model.get('capabilities',{}) != local[model['model_id']].get('capabilities',{}):
-            raise Error('Submitted model/capabilities must match the local miner configuration.')
+        check_group_tier(model)
+    if len({ident(m) for m in submission['models']}) != len(submission['models']):
+        raise Error('Each model can be quoted once per group.')
+    local = {ident(m):m for m in miner['models']}
+    for model in submission['models']:
+        if ident(model) not in local or model.get('capabilities',{}) != local[ident(model)].get('capabilities',{}):
+            raise Error('Submitted model, group and capabilities must match the local miner configuration.')
     result = api.call('PUT','/api/miner/submission',{'revision':existing['revision'],
                 'submission':submission,'access_token':miner['gateway_token']})
     return {**result,'note':'Submission requires operator review; previous approved supply is no longer active.'}
@@ -245,29 +265,33 @@ def manage_models(args, directory):
     submission = read(directory/'submission.json')
     miner = read(directory/'miner.json')
     if args.models_command == 'list':
-        return {'models': [{'model_id': m['model_id'], 'capabilities': m.get('capabilities', {})} for m in submission['models']]}
+        return {'models': [{'model_id': m['model_id'], **({'group': m['group']} if 'group' in m else {}),
+                            'tier': m.get('tier', 'standard'), 'capabilities': m.get('capabilities', {})} for m in submission['models']]}
     if args.models_command == 'remove':
         if len(submission['models']) <= 1:
             raise Error('Keep at least one model; use pause or exit to stop all supply.')
-        if not any(m['model_id'] == args.model for m in submission['models']):
-            raise Error('Model not found.')
-        submission['models'] = [m for m in submission['models'] if m['model_id'] != args.model]
-        miner['models'] = [m for m in miner['models'] if m['model_id'] != args.model]
+        target = (args.model, args.group)
+        if not any(ident(m) == target for m in submission['models']):
+            raise Error('Model and group not found.')
+        submission['models'] = [m for m in submission['models'] if ident(m) != target]
+        miner['models'] = [m for m in miner['models'] if ident(m) != target]
     else:
         model = read(Path(args.quote_file).expanduser())
-        allowed = {'model_id','display_name','family','input_price_per_m','output_price_per_m','max_input_tokens','max_output_tokens','quote_valid_until','capabilities'}
-        if not isinstance(model, dict) or set(model)-allowed or not (allowed-{'capabilities'}) <= set(model):
+        required = QUOTE_FIELDS-{'capabilities','group','tier'}
+        if not isinstance(model, dict) or set(model)-QUOTE_FIELDS or not required <= set(model):
             raise Error('Quote file must contain one public model quote, without supplier credentials.')
         if not re.fullmatch(r'[A-Za-z0-9_/.:\-]{1,120}', model['model_id']):
             raise Error('Invalid model ID.')
-        if len(submission['models']) >= 100 or any(m['model_id']==model['model_id'] for m in submission['models']):
-            raise Error('Duplicate model or 100-model limit reached.')
+        check_group_tier(model)
+        if len(submission['models']) >= 100 or any(ident(m)==ident(model) for m in submission['models']):
+            raise Error('This model and group is already quoted, or the 100-quote limit is reached.')
         upstream = origin(args.upstream_url, loopback=True)
         key = getpass.getpass('Miner-owned upstream API key for this model (hidden): ')
         if not key.strip(): raise Error('An upstream API key is required.')
         miner['models'].append({'miner_id': miner['models'][0]['miner_id'], 'model_id': model['model_id'],
             'upstream_model': args.upstream_model or model['model_id'], 'upstream_base_url': upstream,
-            'api_key': key, 'capabilities': model.get('capabilities', {})})
+            'api_key': key, 'capabilities': model.get('capabilities', {}),
+            **({'group': model['group']} if 'group' in model else {})})
         submission['models'].append(model)
     # Local configuration only. Admission requires an explicit apply and fresh review.
     # Save the service map first; a crash cannot publish a route without a service mapping.
@@ -297,7 +321,9 @@ def parser():
     sub.add_parser('serve').add_argument('--binary',default='terza-miner-node')
     models=sub.add_parser('models').add_subparsers(dest='models_command',required=True)
     models.add_parser('list')
-    models.add_parser('remove').add_argument('--model',required=True)
+    remove=models.add_parser('remove')
+    remove.add_argument('--model',required=True)
+    remove.add_argument('--group',help='Group of the quote to remove (omit for an ungrouped quote).')
     add=models.add_parser('add')
     add.add_argument('--quote-file',required=True)
     add.add_argument('--upstream-url',required=True)
@@ -305,6 +331,7 @@ def parser():
     quote=sub.add_parser('quote').add_subparsers(dest='quote_command',required=True)
     update=quote.add_parser('update')
     update.add_argument('--model',required=True)
+    update.add_argument('--group',help='Group of the quote to update (omit for an ungrouped quote).')
     update.add_argument('--input-price',required=True)
     update.add_argument('--output-price',required=True)
     update.add_argument('--valid-days',type=int,default=7)
@@ -342,8 +369,8 @@ def dispatch(args):
     if args.command=='quote':
         if not 1<=args.valid_days<=30:raise Error('Quote validity must be 1..30 days.')
         data=read(directory/'submission.json')
-        matches=[m for m in data['models'] if m['model_id']==args.model]
-        if len(matches)!=1:raise Error('Model not found or duplicated in submission.json.')
+        matches=[m for m in data['models'] if ident(m)==(args.model,args.group)]
+        if len(matches)!=1:raise Error('Model and group not found, or duplicated, in submission.json.')
         matches[0].update(input_price_per_m=price(args.input_price),output_price_per_m=price(args.output_price),
                           quote_valid_until=(dt.datetime.now(dt.timezone.utc)+dt.timedelta(days=args.valid_days)).isoformat())
         save(directory/'submission.json',data)

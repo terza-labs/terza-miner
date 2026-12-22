@@ -71,6 +71,36 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(run('models','list')['models']),1)
             with self.assertRaises(Error): run('models','remove','--model','first')
 
+    def test_one_model_in_several_groups(self):
+        with tempfile.TemporaryDirectory() as d:
+            def run(*args): return dispatch(parser().parse_args(['--config-dir',d,*args]))
+            keys=iter(['key-default','key-cheap','key-fast'])
+            with patch('getpass.getpass',side_effect=lambda *_:next(keys)):
+                run('init','--endpoint','https://miner.example.com','--model','gpt','--upstream-url','https://supplier.example.com','--input-price','1','--output-price','2')
+                quote=read(Path(d)/'submission.json')['models'][0]
+                for group,tier,price_ in (('cheap','economy','0.1'),('fast','priority','3')):
+                    save(Path(d)/'quote.json',{**quote,'group':group,'tier':tier,'input_price_per_m':price_})
+                    run('models','add','--quote-file',str(Path(d)/'quote.json'),'--upstream-url','https://supplier.example.com')
+                with self.assertRaises(Error):run('models','add','--quote-file',str(Path(d)/'quote.json'),'--upstream-url','https://supplier.example.com')
+                save(Path(d)/'quote.json',{**quote,'group':'bad group'})
+                with self.assertRaises(Error):run('models','add','--quote-file',str(Path(d)/'quote.json'),'--upstream-url','https://supplier.example.com')
+            listed=run('models','list')['models']
+            self.assertEqual([(m['model_id'],m.get('group'),m['tier']) for m in listed],[('gpt',None,'standard'),('gpt','cheap','economy'),('gpt','fast','priority')])
+            local=read(Path(d)/'miner.json')['models']
+            self.assertEqual({m.get('group'):m['api_key'] for m in local},{None:'key-default','cheap':'key-cheap','fast':'key-fast'})
+            calls=[]
+            class API:
+                def call(self,*args):calls.append(args);return {'status':'pending'}
+                def mine(self):return {'revision':1,'status':'approved'}
+            api=API();api.directory=Path(d)
+            submit(api)
+            sent=calls[0][2]['submission']['models']
+            self.assertEqual([m.get('group') for m in sent],[None,'cheap','fast'])
+            self.assertNotIn('key-',json.dumps(calls))
+            run('models','remove','--model','gpt','--group','cheap')
+            self.assertEqual([m.get('group') for m in run('models','list')['models']],[None,'fast'])
+            with self.assertRaises(Error):run('models','remove','--model','gpt','--group','cheap')
+
     def test_permissions_and_symlinks(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/'x';save(p,{'private':'value'});p.chmod(0o644)
